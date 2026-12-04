@@ -1,0 +1,17 @@
+# R session files
+.Rhistory
+.Rapp.history
+.RData
+.RDataTmp
+.Ruserdata
+
+# RStudio local files
+.Rproj.user/
+/pratica_26.Rproj
+
+# R package build and check artifacts
+/*.tar.gz
+/*.Rcheck/
+
+# Local environment variables
+.Renviron
