@@ -1,0 +1,310 @@
+---
+title: "Aula 6 — Microbiomas do solo (2025 e 2026)"
+output: html_document
+---
+
+## Introdução
+
+Vamos comparar a profundidade de sequenciação, a diversidade e a composição taxonómica das bibliotecas de solo de 2025 e 2026. Em 2026, cada amostra de solo deu origem a duas preparações, de 10 e 20 ng. O código de amostra identifica o solo recolhido dentro de cada ano. O barcode com o sufixo do ano identifica a biblioteca.
+
+```{r preparacao, echo=TRUE, message=FALSE}
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(ggplot2)
+library(vegan)
+library(readxl)
+```
+
+## Importação e limpeza dos metadados
+
+### 2025
+
+O CSV tem uma linha por biblioteca. Vamos uniformizar os nomes dos solos, identificar a comunidade simulada e acrescentar o ano aos barcodes. A quantidade de DNA fica por preencher, porque o CSV de 2025 não tem esse campo.
+
+```{r metadados-2025}
+metadata25 <- read.csv("metadados_25.csv", colClasses = "character") %>%
+  transmute(
+    Ano = 2025L,
+    Amostra = str_squish(ID),
+    Grupo = str_squish(Grupo),
+    Local = str_squish(Local),
+    Solo = case_when(
+      str_detect(str_squish(Solo), "^Solo Floresta") ~ "Floresta",
+      str_detect(str_squish(Solo), "^Solo Jardim") ~ "Jardim",
+      str_squish(Solo) == "Mock Community" ~ "Comunidade simulada"
+    ),
+    Latitude_original = str_squish(Latitude),
+    Longitude_original = str_squish(Longitude),
+    DNA_ng = NA_integer_,
+    Barcode = str_c(str_to_lower(str_squish(Barcode)), "_2025")
+  )
+```
+
+### 2026
+
+O Excel tem um bloco de amostragem e um bloco de preparações. Retiramos a quantidade de DNA do código da preparação para obter a chave de junção com a amostragem. O número do barcode vem da coluna de sequenciação.
+
+```{r metadados-2026}
+amostragem26 <- read_excel("metadados_26.xlsx", range = "A4:H9") %>%
+  transmute(Amostra = str_squish(`Código da Amostra`),
+            Grupo = str_c("Grupo ", `Grupo de Trabalho`),
+            Local = str_squish(`Local de Amostragem`),
+            Solo = str_squish(`Tipo de Solo`),
+            Latitude_original = str_squish(as.character(Latitude)),
+            Longitude_original = str_squish(as.character(Longitude)))
+
+preparacoes26 <- read_excel("metadados_26.xlsx", range = "A16:D26") %>%
+  transmute(
+    Ano = 2026L,
+    Preparacao = str_squish(`Código da amostra`),
+    Amostra = str_remove(Preparacao, " [0-9]+\\s*ng$"),
+    DNA_ng = as.integer(str_extract(Preparacao, "[0-9]+(?=\\s*ng$)")),
+    Solo_preparacao = str_squish(`Tipo de Solo`),
+    Barcode = sprintf("barcode%02d_2026", `Barcode Sequenciação`)
+  )
+
+metadata26 <- left_join(preparacoes26, amostragem26, by = "Amostra")
+metadata26 <- select(metadata26, -Preparacao, -Solo_preparacao)
+```
+
+### Coordenadas e tabela conjunta
+
+O Excel mistura graus decimais com graus, minutos e segundos. A conversão mantém as coordenadas originais para conferência. Para as amostras do Jardim Botânico do Porto, usamos latitude norte e longitude oeste quando falta a indicação do hemisfério. A mesma regra aplica-se às longitudes positivas do CSV de 2025.
+
+```{r coordenadas}
+graus_decimais <- function(coordenada, sinal_local) {
+  # Uniformiza o separador decimal e as letras do hemisfério.
+  texto <- str_to_upper(str_replace_all(coordenada, ",", "."))
+
+  # Extrai os graus e, quando existem, os minutos e os segundos.
+  partes <- str_extract_all(texto, "[0-9]+(?:\\.[0-9]+)?")
+  valor <- vapply(partes, function(x) {
+    # Mantém as coordenadas em falta como NA.
+    if (length(x) == 0L || anyNA(x)) return(NA_real_)
+    # Converte minutos e segundos em frações de grau e soma as parcelas.
+    sum(as.numeric(x) / c(1, 60, 3600)[seq_along(x)])
+  }, numeric(1))
+
+  # Usa o sinal ou o hemisfério indicado. Se faltar, aplica o sinal local.
+  sinal <- case_when(
+    str_starts(texto, "-") | str_detect(texto, "[SOW]$") ~ -1,
+    str_starts(texto, fixed("+")) | str_detect(texto, "[NLE]$") ~ 1,
+    TRUE ~ sinal_local
+  )
+  sinal * valor
+}
+
+metadata <- bind_rows(metadata25, metadata26) %>%
+  mutate(
+    Latitude = graus_decimais(Latitude_original, 1),
+    Longitude = graus_decimais(Longitude_original, -1),
+    Solo = factor(Solo, levels = c("Floresta", "Jardim", "Comunidade simulada")),
+    ID_amostra = str_c(Ano, Amostra, sep = "_"),
+    Biblioteca = if_else(is.na(DNA_ng), Amostra, str_c(Amostra, " · ", DNA_ng, " ng"))
+  ) %>%
+  arrange(Ano, Barcode)
+
+knitr::kable(select(metadata, Ano, Barcode, Amostra, Grupo, Local, Solo,
+                    DNA_ng, Latitude, Longitude, Biblioteca), digits = 6)
+```
+
+**Questão:** Porque precisamos de incluir o ano na chave de amostra e na chave de barcode?
+
+## Junção com a tabela de abundância
+
+Selecionamos as colunas de barcodes dos dois anos. As colunas globais `total` e `unclassified_*` ficam fora da seleção. Cada coluna de barcode ainda pode conter uma linha de leituras sem classificação taxonómica.
+
+```{r correspondencia}
+abundance <- read.delim("epi2me_results/abundance_table_genus_25_26.tsv",
+                        check.names = FALSE) %>%
+  select(tax, matches("^barcode[0-9]+_(2025|2026)$"))
+
+barcodes <- tibble::tibble(Barcode = names(select(abundance, -tax)))
+
+sem_contagens <- anti_join(metadata, barcodes, by = "Barcode") %>%
+  select(Barcode, Amostra) %>%
+  mutate(Situacao = "Metadados sem coluna de contagens")
+
+sem_metadados <- anti_join(barcodes, metadata, by = "Barcode") %>%
+  mutate(Situacao = "Coluna de contagens sem metadados")
+
+knitr::kable(bind_rows(sem_contagens, sem_metadados))
+```
+
+O `barcode05_2025` (SJ2) consta dos metadados. A tabela conjunta não tem uma coluna para essa biblioteca, pelo que a sua profundidade é desconhecida. Os barcodes `barcode18_2025` e `barcode20_2025` têm contagens, mas a sua origem é desconhecida. A tabela de profundidade mostra todos estes casos e assinala a falta de informação. A comparação de solos usa bibliotecas com correspondência e exclui a comunidade simulada de 2025.
+
+```{r contagens}
+abundance_long <- abundance %>%
+  pivot_longer(-tax, names_to = "Barcode", values_to = "Abundance")
+
+contagens <- abundance_long %>%
+  group_by(Barcode) %>%
+  summarise(Total = sum(Abundance), .groups = "drop")
+
+filtradas <- abundance_long %>%
+  filter(Abundance > 1, !str_detect(tax, "^Unclassified(?:;|$)"))
+
+retidas <- filtradas %>%
+  group_by(Barcode) %>%
+  summarise(Retidas = sum(Abundance), .groups = "drop")
+
+total_reads <- full_join(metadata, contagens, by = "Barcode") %>%
+  left_join(retidas, by = "Barcode") %>%
+  mutate(Ano = as.integer(str_sub(Barcode, -4)),
+         Retidas = if_else(is.na(Total), NA_real_, replace_na(Retidas, 0))) %>%
+  arrange(Ano, Barcode)
+
+solos <- metadata %>%
+  semi_join(barcodes, by = "Barcode") %>%
+  filter(Solo %in% c("Floresta", "Jardim"))
+
+full_table <- inner_join(filtradas, solos, by = "Barcode")
+```
+
+## Profundidade e filtragem
+
+Contamos as leituras antes e depois de remover as atribuições a um táxon com uma única leitura por biblioteca e as leituras sem classificação taxonómica. As barras incluem a comunidade simulada e os barcodes sem metadados, identificados na tabela.
+
+```{r profundidade, fig.height=6}
+knitr::kable(select(total_reads, Ano, Barcode, Biblioteca, Solo, Total, Retidas))
+
+total_reads %>%
+  filter(!is.na(Total)) %>%
+  pivot_longer(c(Total, Retidas), names_to = "Etapa", values_to = "Leituras") %>%
+  ggplot(aes(Barcode, Leituras, fill = Etapa)) +
+  geom_col(position = "dodge") +
+  facet_wrap(~Ano, scales = "free_y") +
+  coord_flip() +
+  theme_classic() +
+  labs(x = "Barcode", y = "Número de leituras", fill = NULL)
+```
+
+### Rarefação (opcional)
+
+A profundidade mínima entre as bibliotecas de solo com correspondência é baixa. O exemplo mostra como rarefazer até esse valor, antes da filtragem. As análises abaixo usam as contagens filtradas sem rarefação.
+
+```{r rarefacao, eval=FALSE}
+matriz_bruta <- t(as.matrix(select(abundance, all_of(solos$Barcode))))
+colnames(matriz_bruta) <- abundance$tax
+set.seed(2026)
+rrarefy(matriz_bruta, sample = min(rowSums(matriz_bruta)))
+```
+
+**Questão:** Quanto se perderia ao escolher a menor profundidade para todas as bibliotecas?
+
+## Diversidade alfa
+
+A riqueza e o índice de Shannon são calculados por biblioteca. A tabela indica quantas bibliotecas de solo com correspondência retiveram leituras. Em 2026, as preparações de 10 e 20 ng da mesma amostra são observações emparelhadas.
+
+```{r diversidade-alfa, fig.height=5}
+cobertura <- solos %>%
+  left_join(select(total_reads, Barcode, Retidas), by = "Barcode") %>%
+  group_by(Ano) %>%
+  summarise(Bibliotecas = n(), Com_leituras_retidas = sum(Retidas > 0),
+            .groups = "drop")
+knitr::kable(cobertura)
+
+diversidade <- full_table %>%
+  group_by(Barcode, Ano, ID_amostra, Biblioteca, Solo, DNA_ng) %>%
+  summarise(Riqueza = specnumber(Abundance),
+            Shannon = diversity(Abundance, index = "shannon"),
+            .groups = "drop")
+
+knitr::kable(select(diversidade, Ano, Biblioteca, Solo, Riqueza, Shannon), digits = 2)
+
+diversidade %>%
+  pivot_longer(c(Riqueza, Shannon), names_to = "Metrica", values_to = "Valor") %>%
+  ggplot(aes(Biblioteca, Valor, colour = Solo)) +
+  geom_point(size = 2) +
+  facet_grid(Metrica ~ Ano, scales = "free", space = "free_x") +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(x = "Biblioteca", y = NULL)
+```
+
+**Questão:** Como pode a diferença de profundidade influenciar a riqueza observada em cada ano?
+
+## Diversidade beta
+
+Calculamos a distância de Bray–Curtis a partir das proporções dos taxa retidos. A ordenação NMDS é exploratória. Cada ponto corresponde a uma biblioteca e os segmentos ligam as preparações da mesma amostra em 2026 quando ambas retiveram leituras.
+
+```{r diversidade-beta, message=FALSE, fig.height=5}
+matriz_comunidades <- full_table %>%
+  select(Barcode, tax, Abundance) %>%
+  pivot_wider(names_from = tax, values_from = Abundance, values_fill = 0)
+
+nova_matriz <- as.matrix(select(matriz_comunidades, -Barcode))
+rownames(nova_matriz) <- matriz_comunidades$Barcode
+bray <- vegdist(decostand(nova_matriz, method = "total"), method = "bray")
+knitr::kable(as.matrix(bray), digits = 3)
+
+set.seed(2026)
+nmds <- metaMDS(bray, k = 2, trace = 0, halfchange = FALSE)
+ordenacao <- as.data.frame(scores(nmds, display = "sites")) %>%
+  tibble::rownames_to_column("Barcode") %>%
+  left_join(solos, by = "Barcode")
+
+pares26 <- ordenacao %>%
+  filter(Ano == 2026) %>%
+  group_by(ID_amostra) %>%
+  filter(n() == 2) %>%
+  ungroup()
+
+ggplot(ordenacao, aes(NMDS1, NMDS2, colour = Solo)) +
+  geom_line(data = pares26, aes(group = ID_amostra), alpha = 0.5) +
+  geom_point(aes(shape = factor(Ano)), size = 3) +
+  theme_classic() +
+  labs(shape = "Ano", title = "Ordenação NMDS das bibliotecas de solo")
+```
+
+O stress da ordenação foi `r round(nmds$stress, 3)`.
+
+Quanto menor o stress, melhor a ordenação representa a ordem das dissimilaridades entre amostras. Os limites abaixo são orientativos e a interpretação depende do número de amostras e de dimensões. [Clarke (1993)](https://doi.org/10.1111/j.1442-9993.1993.tb00438.x)
+
+| Stress | Interpretação |
+| --- | --- |
+| < 0,05 | Representação excelente. |
+| 0,05 a < 0,10 | Boa representação. |
+| 0,10 a < 0,20 | Útil para interpretar padrões gerais. |
+| ≥ 0,20 | Distorção elevada. Interpretar com cautela. |
+
+**Questão:** As bibliotecas parecem agrupar-se por tipo de solo? Que diferenças entre os anos podem influenciar o padrão?
+
+## Composição taxonómica
+
+Calculamos percentagens por biblioteca usando as leituras retidas. Em cada nível taxonómico, selecionamos os cinco grupos com maior abundância relativa média entre as bibliotecas de solo dos dois anos. Os restantes são agregados em «Outros». A mesma legenda aplica-se aos dois anos.
+
+```{r composicao, fig.height=5}
+full_table_taxa <- full_table %>%
+  separate(tax, into = c("Dominio", "SuperReino", "Filo", "Classe",
+                         "Ordem", "Familia", "Genero"), sep = ";") %>%
+  group_by(Barcode) %>%
+  mutate(Percentagem = 100 * Abundance / sum(Abundance)) %>%
+  ungroup()
+
+for (nivel in c("SuperReino", "Filo", "Genero")) {
+  principais <- full_table_taxa %>%
+    group_by(Taxon = .data[[nivel]]) %>%
+    summarise(Media = sum(Percentagem) / n_distinct(full_table_taxa$Barcode),
+              .groups = "drop") %>%
+    slice_max(Media, n = 5, with_ties = FALSE) %>%
+    pull(Taxon)
+
+  grafico <- full_table_taxa %>%
+    mutate(Taxon = if_else(.data[[nivel]] %in% principais, .data[[nivel]], "Outros")) %>%
+    group_by(Ano, Solo, Biblioteca, Taxon) %>%
+    summarise(Percentagem = sum(Percentagem), .groups = "drop") %>%
+    ggplot(aes(Biblioteca, Percentagem, fill = Taxon)) +
+    geom_col() +
+    facet_grid(~Ano + Solo, scales = "free_x", space = "free_x") +
+    theme_classic() +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+    labs(x = "Biblioteca", y = "Abundância relativa (%)", fill = NULL,
+         title = recode(nivel, SuperReino = "Super-reino", Filo = "Filo", Genero = "Género"))
+
+  print(grafico)
+}
+```
+
+**Questão:** Que diferenças entre os anos observamos ao nível do filo e do género? Quais podem estar associadas à profundidade de sequenciação?
