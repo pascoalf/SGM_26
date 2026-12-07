@@ -41,9 +41,13 @@ library(stringr)
 library(ggplot2)
 library(vegan)
 library(readxl)
+
+source("exclusoes_qc.R")
 ```
 
 O ficheiro Excel tem um bloco de amostragem e um bloco que liga cada preparação ao respetivo barcode de sequenciação. O código da amostra original permite unir os dois blocos, enquanto o barcode identifica uma única biblioteca. As coordenadas são mantidas como texto porque o Excel mistura graus decimais e graus, minutos e segundos.
+
+Por baixa qualidade de sequenciação, excluímos quatro bibliotecas de 2026 (SJ5, SF5 e SF6 a 10 ng, e SF4 a 20 ng) antes de calcular a profundidade, a diversidade e a composição taxonómica.
 
 ```{r}
 amostragem <- read_excel("metadados_26.xlsx", range = "A4:H9") %>%
@@ -63,6 +67,7 @@ preparacoes <- read_excel("metadados_26.xlsx", range = "A16:D26") %>%
             Barcode = sprintf("barcode%02d_2026", `Barcode Sequenciação`))
 
 metadata <- preparacoes %>%
+  filter(!Barcode %in% barcodes_excluidos) %>%
   left_join(amostragem, by = "Amostra") %>%
   arrange(Barcode)
 
@@ -70,12 +75,12 @@ metadata <- select(metadata, -Solo_preparacao)
 
 abundance <- read.delim("epi2me_results/abundance_table_genus_25_26.tsv",
                         check.names = FALSE) %>%
-  select(tax, matches("^barcode[0-9]+_2026$"))
+  select(tax, all_of(metadata$Barcode))
 
 knitr::kable(metadata)
 ```
 
-**Questão:** Porque temos mais barcodes do que amostras de solo?
+**Questão:** Porque pode uma amostra de solo ter mais do que um barcode?
 
 ```{r}
 abundance_long <- abundance %>%
@@ -145,16 +150,18 @@ knitr::kable(diversidade, digits = 2)
 diversidade %>%
   pivot_longer(c(Riqueza, Shannon), names_to = "Metrica", values_to = "Valor") %>%
   ggplot(aes(x = DNA, y = Valor, colour = Solo, group = Amostra)) +
-  geom_line() +
+  geom_line(data = function(dados) {
+    dados %>% group_by(Amostra, Metrica) %>% filter(n() == 2) %>% ungroup()
+  }) +
   geom_point(size = 2) +
   facet_wrap(~Metrica, scales = "free_y") +
   theme_classic() +
   labs(x = "Quantidade de DNA", y = NULL)
 ```
 
-Cada linha liga as duas preparações da mesma amostra de solo. As métricas são descritivas e podem refletir diferenças de profundidade de sequenciação.
+Quando ambas as preparações têm leituras retidas, a linha liga os dois pontos da mesma amostra de solo. As métricas são descritivas e podem refletir diferenças de profundidade de sequenciação.
 
-**Questão:** Que diferenças observamos entre as duas preparações de cada amostra representada?
+**Questão:** Que diferenças observamos entre as duas preparações das amostras com um par completo?
 
 ## Diversidade beta
 
@@ -197,7 +204,7 @@ Quanto menor o stress, melhor a ordenação representa a ordem das dissimilarida
 | 0,10 a < 0,20 | Útil para interpretar padrões gerais. |
 | ≥ 0,20 | Distorção elevada. Interpretar com cautela. |
 
-**Questão:** As duas preparações da mesma amostra ocupam posições próximas na ordenação? O que mostra a matriz de Bray–Curtis?
+**Questão:** Nos pares completos, as duas preparações da mesma amostra ocupam posições próximas na ordenação? O que mostra a matriz de Bray–Curtis?
 
 ## Composição taxonómica
 
@@ -233,4 +240,4 @@ for (nivel in c("SuperReino", "Filo", "Genero")) {
 }
 ```
 
-**Questão:** A composição parece mais semelhante entre as duas preparações da mesma amostra ao nível do filo ou do género?
+**Questão:** Nos pares completos, a composição parece mais semelhante entre as duas preparações da mesma amostra ao nível do filo ou do género?

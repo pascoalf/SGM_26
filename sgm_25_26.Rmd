@@ -14,6 +14,8 @@ library(stringr)
 library(ggplot2)
 library(vegan)
 library(readxl)
+
+source("exclusoes_qc.R")
 ```
 
 ## Importação e limpeza dos metadados
@@ -65,8 +67,12 @@ preparacoes26 <- read_excel("metadados_26.xlsx", range = "A16:D26") %>%
   )
 
 metadata26 <- left_join(preparacoes26, amostragem26, by = "Amostra")
-metadata26 <- select(metadata26, -Preparacao, -Solo_preparacao)
+metadata26 <- metadata26 %>%
+  filter(!Barcode %in% barcodes_excluidos) %>%
+  select(-Preparacao, -Solo_preparacao)
 ```
+
+Por baixa qualidade de sequenciação, excluímos quatro bibliotecas de 2026 (SJ5, SF5 e SF6 a 10 ng, e SF4 a 20 ng) antes de calcular a profundidade, a diversidade e a composição taxonómica.
 
 ### Coordenadas e tabela conjunta
 
@@ -118,7 +124,7 @@ Selecionamos as colunas de barcodes dos dois anos. As colunas globais `total` e 
 ```{r correspondencia}
 abundance <- read.delim("epi2me_results/abundance_table_genus_25_26.tsv",
                         check.names = FALSE) %>%
-  select(tax, matches("^barcode[0-9]+_(2025|2026)$"))
+  select(tax, matches("^barcode[0-9]+_(2025|2026)$"), -any_of(barcodes_excluidos))
 
 barcodes <- tibble::tibble(Barcode = names(select(abundance, -tax)))
 
@@ -215,10 +221,10 @@ knitr::kable(select(diversidade, Ano, Biblioteca, Solo, Riqueza, Shannon), digit
 
 diversidade %>%
   pivot_longer(c(Riqueza, Shannon), names_to = "Metrica", values_to = "Valor") %>%
-  ggplot(aes(Biblioteca, Valor, colour = Solo)) +
-  geom_point(size = 2) +
+  ggplot(aes(Biblioteca, Valor, fill = Solo)) +
+  geom_col(size = 2) +
   facet_grid(Metrica ~ Ano, scales = "free", space = "free_x") +
-  theme_classic() +
+  theme_bw() +
   theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
   labs(x = "Biblioteca", y = NULL)
 ```

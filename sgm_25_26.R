@@ -6,6 +6,8 @@ library(ggplot2)
 library(vegan)
 library(readxl)
 
+source("exclusoes_qc.R")
+
 # Metadados de 2025
 metadata25 <- read.csv("metadados_25.csv", colClasses = "character") %>%
   transmute(
@@ -44,7 +46,9 @@ preparacoes26 <- read_excel("metadados_26.xlsx", range = "A16:D26") %>%
   )
 
 metadata26 <- left_join(preparacoes26, amostragem26, by = "Amostra")
-metadata26 <- select(metadata26, -Preparacao, -Solo_preparacao)
+metadata26 <- metadata26 %>%
+  filter(!Barcode %in% barcodes_excluidos) %>%
+  select(-Preparacao, -Solo_preparacao)
 
 # Coordenadas e tabela conjunta
 graus_decimais <- function(coordenada, sinal_local) {
@@ -85,7 +89,7 @@ print(knitr::kable(select(metadata, Ano, Barcode, Amostra, Grupo, Local, Solo,
 # Correspondência com a tabela de contagens
 abundance <- read.delim("epi2me_results/abundance_table_genus_25_26.tsv",
                         check.names = FALSE) %>%
-  select(tax, matches("^barcode[0-9]+_(2025|2026)$"))
+  select(tax, matches("^barcode[0-9]+_(2025|2026)$"), -any_of(barcodes_excluidos))
 
 barcodes <- tibble::tibble(Barcode = names(select(abundance, -tax)))
 
@@ -162,16 +166,14 @@ diversidade <- full_table %>%
 
 print(knitr::kable(select(diversidade, Ano, Biblioteca, Solo, Riqueza, Shannon), digits = 2))
 
-print(
   diversidade %>%
     pivot_longer(c(Riqueza, Shannon), names_to = "Metrica", values_to = "Valor") %>%
-    ggplot(aes(Biblioteca, Valor, colour = Solo)) +
-    geom_point(size = 2) +
+    ggplot(aes(Biblioteca, Valor, fill = Solo)) +
+    geom_col(size = 2) +
     facet_grid(Metrica ~ Ano, scales = "free", space = "free_x") +
-    theme_classic() +
+    theme_bw() +
     theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
     labs(x = "Biblioteca", y = NULL)
-)
 
 # Diversidade beta
 matriz_comunidades <- full_table %>%
